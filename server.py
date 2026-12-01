@@ -2692,12 +2692,123 @@ def api_info():
 @app.route("/api/health")
 def health():
     proxy = _resolve_active_proxy()
+    from src.opencli_provider import find_opencli_bin
     return jsonify({
         "status": "ok",
         "project": "virallab",
         "proxy_mode": proxy.get("mode", "direct"),
         "proxy_active": bool(proxy.get("http") or proxy.get("https") or proxy.get("all")),
+        "web_reader": True,
+        "opencli_installed": bool(find_opencli_bin()),
     })
+
+
+@app.route("/api/crawler/status")
+def api_crawler_status():
+    """Return 3-layer crawler health: Tier 1 APIs, Tier 2 Web Reader, Tier 3 OpenCLI (ego-lite)."""
+    from src.opencli_provider import get_opencli_status
+    force = (request.args.get("force") or "").strip().lower() in ("1", "true", "yes")
+    oc = get_opencli_status(force=force)
+    return jsonify({
+        "ok": True,
+        "tier1_apis": {
+            "ready": True,
+            "sources": ["rss_en", "rss_zh", "hot_trending", "bilibili_public_api"],
+        },
+        "tier2_web_reader": {
+            "ready": True,
+            "jina_fallback_enabled": (os.environ.get("VIRALLAB_DISABLE_JINA_READER") or "").strip().lower() not in ("1", "true", "yes"),
+        },
+        "tier3_opencli": oc,
+    })
+
+
+@app.route("/api/web-read", methods=["POST"])
+def api_web_read():
+    """Tier 2 — Fetch any public web URL into clean Markdown + metadata for Article Lab."""
+    from src.web_reader import read_web_url, to_article_markdown
+
+    data = request.get_json(silent=True) or {}
+    url = (data.get("url") or request.form.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "error": "Please provide a URL."}), 400
+
+    allow_jina = data.get("allow_jina_fallback", True)
+    if isinstance(allow_jina, str):
+        allow_jina = allow_jina.strip().lower() not in ("0", "false", "no")
+    allow_opencli = data.get("allow_opencli_fallback", False)
+    if isinstance(allow_opencli, str):
+        allow_opencli = allow_opencli.strip().lower() in ("1", "true", "yes")
+    save_for_lab = data.get("save_for_lab", False)
+    if isinstance(save_for_lab, str):
+        save_for_lab = save_for_lab.strip().lower() in ("1", "true", "yes")
+
+    res = read_web_url(
+        url,
+        allow_jina_fallback=bool(allow_jina),
+        allow_opencli_fallback=bool(allow_opencli),
+    )
+    if not res.get("ok"):
+        return jsonify(res), 422
+
+    article_md = to_article_markdown(res)
+    saved_file = ""
+    if save_for_lab:
+        OUTPUT.mkdir(exist_ok=True)
+        hid = hashlib.sha256(f"{res.get('canonical_url') or url}|{time.time()}".encode("utf-8", errors="replace")).hexdigest()[:12]
+        saved_file = f"web_read_{hid}.md"
+        (OUTPUT / saved_file).write_text(article_md, encoding="utf-8")
+
+    return jsonify({
+        **res,
+        "article_markdown": article_md,
+        "saved_file": saved_file,
+    })
+
+
+@app.route("/api/crawl-history", methods=["GET"])
+def api_crawl_history():
+    """Query persistent SQLite crawl history (never overwritten by newer searches)."""
+    from src.crawl_store import get_store_stats, query_crawled_items
+
+    platform = (request.args.get("platform") or "").strip()
+    query = (request.args.get("q") or "").strip()
+    starred_only = (request.args.get("starred") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        limit = int(request.args.get("limit") or 50)
+    except ValueError:
+        limit = 50
+    items = query_crawled_items(
+        platform=platform,
+        query=query,
+        starred_only=starred_only,
+        limit=limit,
+    )
+    return jsonify({
+        "ok": True,
+        "items": items,
+        "count": len(items),
+        "stats": get_store_stats(),
+    })
+
+
+@app.route("/api/crawl-history/star", methods=["POST"])
+def api_crawl_history_star():
+    """Toggle or set star/bookmark flag on a crawled item in SQLite history."""
+    from src.crawl_store import save_crawled_items, toggle_star
+
+    data = request.get_json(silent=True) or {}
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"ok": False, "error": "URL is required."}), 400
+    # If item wasn't in DB yet (e.g. just fetched), upsert it first so starring always works.
+    if isinstance(data.get("item"), dict):
+        save_crawled_items([data["item"]])
+    starred_arg = data.get("starred")
+    if isinstance(starred_arg, str):
+        starred_arg = starred_arg.strip().lower() in ("1", "true", "yes")
+    res = toggle_star(url, starred=bool(starred_arg) if starred_arg is not None else None)
+    return jsonify(res), (200 if res.get("ok") else 404)
 
 
 def _run_refresh_daily():
@@ -3213,13 +3324,28 @@ def api_china_crawl():
         keywords_list = parts if parts else ["热门"]
     if not keywords_list:
         keywords_list = ["热门"]
-    valid_platforms = ("xhs", "douyin", "shipinhao", "zhihu", "bilibili", "tiktok", "x", "instagram")
+    valid_platforms = (
+        "xhs",
+        "douyin",
+        "shipinhao",
+        "zhihu",
+        "bilibili",
+        "weibo",
+        "xiaoyuzhou",
+        "tiktok",
+        "x",
+        "instagram",
+        "reddit",
+    )
+    engine = str(data.get("engine", request.form.get("engine", "auto")) or "auto").strip().lower()
+    if engine not in ("auto", "opencli", "playwright"):
+        engine = "auto"
     if isinstance(platforms_raw, list):
-        platforms = [p for p in platforms_raw if p and str(p).lower() in valid_platforms]
+        platforms = [str(p).strip().lower() for p in platforms_raw if p and str(p).strip().lower() in valid_platforms]
     else:
         platforms = [p.strip().lower() for p in str(platforms_raw).split(",") if p.strip() and p.strip().lower() in valid_platforms]
     if not platforms:
-        return jsonify({"ok": False, "error": "No valid platforms (use bilibili, xhs, douyin, shipinhao, zhihu, tiktok, x, instagram)"}), 400
+        return jsonify({"ok": False, "error": f"No valid platforms (use {', '.join(valid_platforms)})"}), 400
 
     from src.china_sources import get_china_search_url
 
@@ -3234,7 +3360,7 @@ def api_china_crawl():
     def _classify_status(platform: str, fetched_count: int, kw_attempted: int, kw_with_items: int, reasons: list[str]) -> str:
         if fetched_count <= 0:
             reason_text = " ".join(reasons).lower()
-            if any(k in reason_text for k in ("登录", "login", "cookie", "cookies", "fresh cookies", "扫码", "verify_login")):
+            if any(k in reason_text for k in ("登录", "login", "cookie", "cookies", "fresh cookies", "扫码", "verify_login", "extension", "bridge")):
                 return "blocked_login"
             if any(k in reason_text for k in ("风控", "captcha", "forbidden", "403", "429", "blocked", "rate limit")):
                 return "blocked_risk"
@@ -3250,7 +3376,8 @@ def api_china_crawl():
     out_dir.mkdir(parents=True, exist_ok=True)
     env_domestic = {**_env_no_proxy(), "PYTHONPATH": str(root), "CHINA_CRAWLER_OUTPUT_DIR": str(out_dir)}
     env_overseas = {**_env_for_overseas_subprocess(), "CHINA_CRAWLER_OUTPUT_DIR": str(out_dir)}
-    _overseas_platforms = {"tiktok", "x", "instagram"}
+    _overseas_platforms = {"tiktok", "x", "instagram", "reddit"}
+    _playwright_platforms = {"xhs", "douyin", "shipinhao", "zhihu", "bilibili", "tiktok", "x", "instagram"}
     fetched = {}
     errors = []
     all_items = []
@@ -3274,6 +3401,16 @@ def api_china_crawl():
     except ImportError:
         fetch_platform_via_third_party = lambda p, k, max_results=20: []
 
+    from src.opencli_provider import (
+        OPENCLI_PLATFORMS,
+        fetch_platform_via_opencli,
+        get_opencli_status,
+    )
+
+    opencli_status = get_opencli_status() if engine in ("auto", "opencli") else {"connected": False, "installed": False}
+    opencli_connected = bool(opencli_status.get("connected"))
+    platform_opencli_items: dict[str, list[dict]] = {}
+
     for keyword in keywords_list:
         if time.perf_counter() > deadline:
             time_budget_hit = True
@@ -3295,10 +3432,64 @@ def api_china_crawl():
                             seen_urls.add(i["url"])
                             all_items.append(i)
                     continue
+
+                # Tier 3: Optional OpenCLI backend (ego-lite / Chrome browser bridge)
+                if engine in ("auto", "opencli") and p in OPENCLI_PLATFORMS:
+                    should_try_opencli = engine == "opencli" or opencli_connected
+                    if should_try_opencli:
+                        oc_items, oc_err = fetch_platform_via_opencli(p, keyword, max_results=12, timeout=25)
+                        if oc_items:
+                            status_map[p]["source"] = "opencli"
+                            fetched[p] = fetched.get(p, 0) + len(oc_items)
+                            status_map[p]["fetched"] = fetched[p]
+                            status_map[p]["keywords_with_items"] += 1
+                            bucket = platform_opencli_items.setdefault(p, [])
+                            for i in oc_items:
+                                if isinstance(i, dict) and i.get("url") and i["url"] not in seen_urls:
+                                    seen_urls.add(i["url"])
+                                    all_items.append(i)
+                                    bucket.append(i)
+                            continue
+                        if oc_err:
+                            status_map[p]["reasons"].append(oc_err[:160])
+                            if engine == "opencli":
+                                errors.append(oc_err[:100])
+                                continue
+                    elif engine == "opencli":
+                        hint = opencli_status.get("hint") or "OpenCLI bridge not connected."
+                        status_map[p]["reasons"].append(hint[:160])
+                        errors.append(f"{p}: {hint[:80]}")
+                        continue
+
+                if engine == "opencli" or p not in _playwright_platforms:
+                    if p not in _playwright_platforms and not status_map[p]["reasons"]:
+                        msg_hint = (
+                            opencli_status.get("hint")
+                            or "Connect OpenCLI + ego-lite Browser Bridge extension to crawl this platform."
+                        )
+                        status_map[p]["reasons"].append(msg_hint[:160])
+                        errors.append(f"{p}: requires OpenCLI (ego-lite bridge)")
+                    continue
+
                 # Fallback: run Playwright crawler
                 p_env = env_overseas if p in _overseas_platforms else env_domestic
                 r = subprocess.run(
-                    [sys.executable, "-m", "tools.china_crawler", "run", "--platform", p, "--type", "search", "--keywords", keyword, "--max", "15"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "tools.china_crawler",
+                        "run",
+                        "--platform",
+                        p,
+                        "--type",
+                        "search",
+                        "--keywords",
+                        keyword,
+                        "--max",
+                        "15",
+                        "--engine",
+                        "playwright",
+                    ],
                     capture_output=True,
                     text=True,
                     env=p_env,
@@ -3310,6 +3501,7 @@ def api_china_crawl():
                         path = out_dir / f"china_crawler_{p}.json"
                         file_data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
                         items = file_data.get("items") or []
+                        status_map[p]["source"] = "playwright"
                         fetched[p] = fetched.get(p, 0) + len(items)
                         status_map[p]["fetched"] = fetched[p]
                         if items:
@@ -3335,6 +3527,28 @@ def api_china_crawl():
             except Exception as e:
                 status_map[p]["reasons"].append(str(e)[:160])
                 errors.append(f"{p}({keyword[:8]}): {str(e)[:100]}")
+
+    # Persist OpenCLI results in the exact same output/china_crawler_{platform}.json format
+    for p, oc_bucket in platform_opencli_items.items():
+        if oc_bucket:
+            try:
+                (out_dir / f"china_crawler_{p}.json").write_text(
+                    json.dumps(
+                        {
+                            "platform": p,
+                            "type": "search",
+                            "engine": "opencli",
+                            "keywords": ", ".join(keywords_list),
+                            "count": len(oc_bucket),
+                            "items": oc_bucket,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
 
     for p in platforms:
         ps = status_map[p]
@@ -3369,9 +3583,21 @@ def api_china_crawl():
         message = ("Partial crawl complete." if lang != "zh" else "拉取时间达到上限，已返回部分结果。")
     if errors:
         message += " " + (errors[0] if len(errors) == 1 else _t("china_crawl_errors", lang).format(n=len(errors)))
+    # Persist all crawled items into SQLite history so new searches never wipe previous finds
+    saved_to_history = 0
+    if all_items:
+        try:
+            from src.crawl_store import save_crawled_items
+            saved_to_history = save_crawled_items(all_items, keywords=keywords_list)
+        except Exception:
+            pass
+
     return jsonify({
         "ok": True,
+        "engine": engine,
+        "opencli_connected": opencli_connected,
         "fetched": fetched,
+        "saved_to_history": saved_to_history,
         "message": message,
         "errors": errors,
         "items": all_items,
@@ -4728,12 +4954,17 @@ def article_lab():
     result = None
     results = []
     input_md = ""
+    source_url = ""
     prefill_file_arg = (request.args.get("prefill_file") or "").strip()
     prefill_notice = ""
     if request.method == "GET" and prefill_file_arg:
         _pf_title, pre_content = load_markdown_from_output(prefill_file_arg)
         if pre_content.strip():
             input_md = pre_content
+            # Auto-surface original link from handoff cards so 1 click can fetch the full article.
+            m_link = re.search(r"\*\*Link:\*\*\s*(https?://\S+)", pre_content)
+            if m_link:
+                source_url = m_link.group(1).strip()
             prefill_notice = (
                 f'<p class="muted" style="font-size:0.86rem;margin:0 0 0.6rem 0;">'
                 f'{_html_escape(_t("article_lab_prefilled_from", lang))} '
@@ -4745,12 +4976,23 @@ def article_lab():
                 f'{_html_escape(_t("article_lab_prefill_missing", lang))} '
                 f'<code>{_html_escape(Path(prefill_file_arg).name)}</code></p>'
             )
+    use_llm = False
     if request.method == "POST":
         input_md = (request.form.get("markdown") or "").strip()
+        source_url = (request.form.get("source_url") or "").strip()
+        use_llm = (request.form.get("use_llm") or "").strip().lower() in ("1", "true", "on", "yes")
         file_items = [f for f in request.files.getlist("md_files") if f and f.filename]
 
         inputs = []
-        if input_md:
+        if not input_md and source_url:
+            from src.web_reader import read_web_url, to_article_markdown
+            fetched_web = read_web_url(source_url, allow_jina_fallback=True, allow_opencli_fallback=False)
+            if fetched_web.get("ok"):
+                input_md = to_article_markdown(fetched_web)
+                inputs.append((fetched_web.get("site_name") or source_url[:48], input_md))
+            else:
+                msg = f"URL fetch failed: {fetched_web.get('error', 'unknown error')}"
+        elif input_md:
             inputs.append(("pasted_markdown", input_md))
         for f in file_items:
             try:
@@ -4760,14 +5002,14 @@ def article_lab():
             if content.strip():
                 inputs.append((f.filename or "uploaded_markdown", content))
 
-        if not inputs:
-            msg = "Please provide markdown text or upload a .md file."
-        else:
+        if not inputs and not msg:
+            msg = "Please provide a URL, markdown text, or upload a .md file."
+        elif inputs:
             for source_name, content in inputs:
                 try:
-                    rewritten, meta = build_viral_article_markdown(content, lang=lang)
+                    rewritten, meta = build_viral_article_markdown(content, lang=lang, use_llm=use_llm)
                     OUTPUT.mkdir(exist_ok=True)
-                    out_id = str(abs(hash(source_name + rewritten)))[:12]
+                    out_id = hashlib.sha256(f"{source_name}|{rewritten}".encode("utf-8", errors="replace")).hexdigest()[:12]
                     out_file = OUTPUT / f"article_rewrite_{out_id}.md"
                     out_file.write_text(rewritten, encoding="utf-8")
                     results.append(
@@ -4778,6 +5020,7 @@ def article_lab():
                             "berger": meta.get("berger_total", 0),
                             "contagious": meta.get("contagious_total", 0),
                             "source_name": source_name,
+                            "llm_used": bool(meta.get("llm_used")),
                         }
                     )
                 except Exception as e:
@@ -4816,6 +5059,11 @@ def article_lab():
             zip_link = f'<div style="margin:0.4rem 0 0.8rem 0;"><a class="v2t-act-btn solid" href="/api/article-lab/download-all?{qs}">Download all (.zip)</a></div>'
         result_html = zip_link + "\n".join(cards)
 
+    url_fetch_label = "🌐 抓取任意公开网页链接（Tier 2 全网阅读器）" if lang == "zh" else "🌐 Fetch Any Open-Web URL (Tier 2 Web Reader)"
+    url_fetch_placeholder = "https://example.com/article（支持博客、公众号文章、Substack、新闻页等）" if lang == "zh" else "https://example.com/article (blogs, news, Substack, WeChat articles, docs...)"
+    url_fetch_btn = "抓取正文到下方" if lang == "zh" else "Fetch URL"
+    url_opencli_opt = "如遇 JS/登录墙，尝试 OpenCLI (ego-lite)" if lang == "zh" else "Fallback to OpenCLI (ego-lite) if JS/login-walled"
+
     body = f"""
     <section>
         <div class="section-title">✍️ {_html_escape(_t("article_lab_title", lang))}</div>
@@ -4826,16 +5074,31 @@ def article_lab():
         </div>
         <form method="post" enctype="multipart/form-data" class="tip-card">
             <div class="tip-header">
+                <span class="tip-label">{_html_escape(url_fetch_label)}</span>
+            </div>
+            <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin-bottom:0.45rem;">
+                <input type="url" name="source_url" id="articleLabUrlInput" value="{_html_escape(source_url)}" placeholder="{_html_escape(url_fetch_placeholder)}" class="v2t-url-input" style="flex:1; min-width:240px; margin:0;">
+                <button type="button" id="articleLabFetchUrlBtn" class="v2t-act-btn solid" style="white-space:nowrap;">{_html_escape(url_fetch_btn)}</button>
+            </div>
+            <label class="muted" style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin-bottom:0.45rem; cursor:pointer;">
+                <input type="checkbox" id="articleLabOpenCliFallback"> {_html_escape(url_opencli_opt)}
+            </label>
+            <p id="articleLabUrlStatus" class="muted" style="font-size:0.82rem; margin:0 0 0.75rem 0; display:none;"></p>
+            <div class="tip-header">
                 <span class="tip-label">{_html_escape(_t("article_lab_upload_multi_label", lang))}</span>
             </div>
             <input type="file" name="md_files" multiple accept=".md,text/markdown" class="v2t-url-input" style="margin-bottom:0.8rem;">
             <div class="tip-header">
                 <span class="tip-label">{_html_escape(_t("article_lab_input_label", lang))}</span>
             </div>
-            <textarea name="markdown" class="v2t-url-input" style="min-height:220px; width:100%;">{_html_escape(input_md)}</textarea>
-            <div style="margin-top:0.8rem;">
+            <textarea name="markdown" id="articleLabMarkdownInput" class="v2t-url-input" style="min-height:220px; width:100%;">{_html_escape(input_md)}</textarea>
+            <div style="margin-top:0.8rem; display:flex; align-items:center; flex-wrap:wrap; gap:0.75rem;">
                 <button type="submit" class="v2t-submit-btn" id="articleLabSubmit">{_html_escape(_t("article_lab_btn", lang))}</button>
-                <span class="muted" style="margin-left:0.6rem; font-size:0.78rem;">{_html_escape(_t("article_lab_btn_batch", lang))}</span>
+                <label class="muted" style="display:inline-flex; align-items:center; gap:0.35rem; font-size:0.84rem; cursor:pointer;">
+                    <input type="checkbox" name="use_llm" value="1" {"checked" if use_llm else ""}>
+                    {_html_escape("✨ 启用 AI 深度润色（自动调用 .env 中的 OpenAI / Anthropic / Gemini，未配置时回退规则版）" if lang == "zh" else "✨ AI Polish (uses configured OpenAI / Anthropic / Gemini key; falls back to rule-based)")}
+                </label>
+                <span class="muted" style="font-size:0.78rem;">{_html_escape(_t("article_lab_btn_batch", lang))}</span>
             </div>
             <div id="articleLabProcessing" class="v2t-processing" style="margin-top:0.55rem;">
                 <strong>{_html_escape(_t("video2text_processing", lang))}</strong>
@@ -4848,6 +5111,49 @@ def article_lab():
     <script>
     (function() {{
       var form = document.querySelector('form[enctype="multipart/form-data"]');
+      var fetchBtn = document.getElementById('articleLabFetchUrlBtn');
+      var urlInput = document.getElementById('articleLabUrlInput');
+      var mdInput = document.getElementById('articleLabMarkdownInput');
+      var urlStatus = document.getElementById('articleLabUrlStatus');
+      var ocCheck = document.getElementById('articleLabOpenCliFallback');
+      if (fetchBtn && urlInput && mdInput) {{
+        fetchBtn.addEventListener('click', async function() {{
+          var u = (urlInput.value || '').trim();
+          if (!u) {{
+            if (urlStatus) {{ urlStatus.style.display = 'block'; urlStatus.textContent = {json.dumps("请先粘贴网页链接。" if lang == "zh" else "Please enter a URL first.")}; }}
+            return;
+          }}
+          var oldText = fetchBtn.textContent;
+          fetchBtn.disabled = true;
+          fetchBtn.textContent = {json.dumps("抓取中…" if lang == "zh" else "Fetching…")};
+          if (urlStatus) {{ urlStatus.style.display = 'block'; urlStatus.textContent = {json.dumps("正在提取网页正文…" if lang == "zh" else "Extracting article content…")}; }}
+          try {{
+            var r = await fetch('/api/web-read', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{
+                url: u,
+                allow_jina_fallback: true,
+                allow_opencli_fallback: !!(ocCheck && ocCheck.checked)
+              }})
+            }});
+            var d = await r.json().catch(function() {{ return {{ ok: false, error: 'Server error' }}; }});
+            if (!d.ok) {{
+              if (urlStatus) urlStatus.textContent = (d.error || 'Fetch failed');
+            }} else {{
+              mdInput.value = d.article_markdown || d.content_markdown || '';
+              var info = '[' + (d.extractor || 'web') + '] ' + (d.title || '') + ' · ' + (d.char_count || 0) + ' chars';
+              if (d.warning) info += ' · ' + d.warning;
+              if (urlStatus) urlStatus.textContent = info;
+            }}
+          }} catch (e) {{
+            if (urlStatus) urlStatus.textContent = (e && e.message) ? e.message : 'Fetch failed';
+          }} finally {{
+            fetchBtn.disabled = false;
+            fetchBtn.textContent = oldText;
+          }}
+        }});
+      }}
       if (!form) return;
       form.addEventListener('submit', function() {{
         var box = document.getElementById('articleLabProcessing');
@@ -6620,6 +6926,8 @@ def _run_scheduled_china_crawl():
                     kw,
                     "--max",
                     "12",
+                    "--engine",
+                    "playwright",
                 ],
                 capture_output=True,
                 text=True,
@@ -6935,13 +7243,27 @@ def _render_china_content():
                         <label><input type="checkbox" name="cp" value="xhs" class="china-cp" checked> 小红书</label>
                         <label><input type="checkbox" name="cp" value="douyin" class="china-cp" checked> 抖音</label>
                         <label><input type="checkbox" name="cp" value="zhihu" class="china-cp" checked> 知乎</label>
+                        <label><input type="checkbox" name="cp" value="weibo" class="china-cp"> 微博</label>
+                        <label><input type="checkbox" name="cp" value="xiaoyuzhou" class="china-cp"> 小宇宙</label>
                         <label><input type="checkbox" name="cp" value="shipinhao" class="china-cp"> 视频号</label>
+                        <label><input type="checkbox" name="cp" value="x" class="china-cp"> X</label>
+                        <label><input type="checkbox" name="cp" value="reddit" class="china-cp"> Reddit</label>
+                    </div>
+                    <div style="display:flex; gap:0.55rem; flex-wrap:wrap; align-items:center; margin-bottom:0.55rem;">
+                        <label class="muted" for="chinaEngineSelect" style="font-size:0.84rem;">{_html_escape("抓取引擎：" if lang == "zh" else "Engine:")}</label>
+                        <select id="chinaEngineSelect" style="padding:0.3rem 0.55rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:0.84rem;">
+                            <option value="auto">{_html_escape("自动（优先 OpenCLI / ego-lite → 回退 Playwright）" if lang == "zh" else "Auto (OpenCLI / ego-lite → Playwright fallback)")}</option>
+                            <option value="opencli">{_html_escape("仅 OpenCLI（ego-lite 浏览器桥接）" if lang == "zh" else "OpenCLI Only (ego-lite bridge)")}</option>
+                            <option value="playwright">{_html_escape("仅 Playwright（内置爬虫）" if lang == "zh" else "Playwright Only (built-in)")}</option>
+                        </select>
                     </div>
                     <div class="china-actions">
                         <button type="button" id="chinaFetchBtn" class="btn">{_html_escape(_t("viral_china_fetch_btn", lang))}</button>
+                        <button type="button" id="chinaTestOpenCliBtn" class="btn">{_html_escape("检测 OpenCLI / ego-lite" if lang == "zh" else "Check OpenCLI / ego-lite")}</button>
                         <button type="button" id="chinaTestDouyinBtn" class="btn">{_html_escape(_t("douyin_session_test_btn", lang))}</button>
-                        <p class="china-help-text">建议先从 B站 + 知乎开始，速度更快；小红书/抖音未登录时可能为空。</p>
+                        <p class="china-help-text">建议在 ego-lite 中登录小号配合 OpenCLI 使用；单次自动限制 ≤12 条并加入随机间隔防风控。</p>
                     </div>
+                    <p id="chinaOpenCliStatusResult" class="section-desc muted" style="margin:0.35rem 0 0.2rem 0;"></p>
                     <p id="chinaDouyinSessionResult" class="section-desc muted" style="margin:0.35rem 0 0.2rem 0;"></p>
                     <div class="tip-header" style="margin-top:0.4rem; flex-wrap:wrap; gap:0.5rem; align-items:center;">
                         <input type="text" id="chinaRewriteApiUrl" placeholder="模型改写 API URL（可选，例如 http://127.0.0.1:11434/api/generate）" style="max-width:28rem; width:100%; padding:0.35rem 0.5rem;">
@@ -6964,7 +7286,28 @@ def _render_china_content():
                 </div>
             </div>
             <div class="china-wide">
-                <div class="section-title" style="margin-top:0.3rem;">{_html_escape(_t("china_content_fetched_title", lang))}</div>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-top:0.3rem;">
+                    <div class="section-title" style="margin:0;">{_html_escape(_t("china_content_fetched_title", lang))}</div>
+                    <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
+                        <select id="chinaHistoryPlatform" style="padding:0.28rem 0.5rem; border-radius:6px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:0.82rem;">
+                            <option value="all">{_html_escape("全部平台历史" if lang == "zh" else "All saved platforms")}</option>
+                            <option value="xiaohongshu">小红书</option>
+                            <option value="douyin">抖音</option>
+                            <option value="bilibili">B站</option>
+                            <option value="zhihu">知乎</option>
+                            <option value="weibo">微博</option>
+                            <option value="xiaoyuzhou">小宇宙</option>
+                            <option value="x">X</option>
+                            <option value="reddit">Reddit</option>
+                        </select>
+                        <input type="text" id="chinaHistorySearch" placeholder="{_html_escape('搜索历史素材…' if lang == 'zh' else 'Search saved history…')}" style="padding:0.28rem 0.55rem; width:10.5rem; font-size:0.82rem;">
+                        <label class="muted" style="display:inline-flex; align-items:center; gap:0.25rem; font-size:0.82rem; cursor:pointer;">
+                            <input type="checkbox" id="chinaHistoryStarred"> ⭐
+                        </label>
+                        <button type="button" id="chinaLoadHistoryBtn" class="btn" style="font-size:0.82rem;">{_html_escape("📚 查看历史库" if lang == "zh" else "📚 Load History")}</button>
+                    </div>
+                </div>
+                <p id="chinaHistorySummary" class="muted" style="font-size:0.8rem; margin:0.3rem 0 0 0;"></p>
                 <div id="chinaContentList" class="cards" style="margin-top:0.45rem;">
                     <p class="muted">{_html_escape(_t("china_content_no_items_yet", lang))}</p>
                 </div>
@@ -7012,7 +7355,7 @@ def _render_china_content():
             if (kw && activeTags.indexOf(kw) === -1) {{ activeTags.push(kw); activeTags = activeTags.slice(0, 20); if (inputEl) inputEl.value = ''; renderActiveTags(); }}
         }});
         if (inputEl) inputEl.addEventListener('keydown', function(e) {{ if (e.key === 'Enter') {{ e.preventDefault(); document.getElementById('chinaAddTagBtn').click(); }} }});
-        const platformNames = {{ bilibili: 'B站', xhs: '小红书', xiaohongshu: '小红书', douyin: '抖音', zhihu: '知乎', shipinhao: '视频号' }};
+        const platformNames = {{ bilibili: 'B站', xhs: '小红书', xiaohongshu: '小红书', douyin: '抖音', zhihu: '知乎', weibo: '微博', xiaoyuzhou: '小宇宙', shipinhao: '视频号', tiktok: 'TikTok', x: 'X', instagram: 'Instagram', reddit: 'Reddit' }};
         const typeNames = {{ video: '视频', post: '帖子', article: '文章', note: '笔记' }};
         const evalLabels = {{ lang: {json.dumps(lang)}, evalBtn: {json.dumps(_t("china_content_eval_btn", lang))}, score: {json.dumps(_t("china_content_eval_score", lang))}, rewrite: {json.dumps(_t("china_content_rewrite_directions", lang))}, minto: {json.dumps(_t("china_content_minto_title", lang))}, loading: {json.dumps(_t("china_content_eval_loading", lang))}, error: {json.dumps(_t("china_content_eval_error", lang))} }};
         function buildChinaItemMarkdown(item) {{
@@ -7095,9 +7438,82 @@ def _render_china_content():
                 const dataPlatform = (v.platform || '').replace(/"/g, '&quot;');
                 const dataType = (v.content_type || '').replace(/"/g, '&quot;');
                 const dataViews = (v.views || '').replace(/"/g, '&quot;');
-                html += '<div class="card china-item-card" data-title="' + dataTitle + '" data-desc="' + dataDesc + '" data-url="' + dataUrl + '" data-platform="' + dataPlatform + '" data-content-type="' + dataType + '" data-views="' + dataViews + '"><div class="card-header"><h3><a href="' + url + '" target="_blank" rel="noopener">' + title + '</a></h3></div><p class="card-source">' + platform + ' · ' + typeLabel + (v.views ? ' · ' + v.views : '') + '</p><p class="card-snippet">' + desc + '</p><div class="tip-header" style="gap:0.4rem; flex-wrap:wrap; margin-top:0.5rem;"><button type="button" class="btn china-eval-btn">' + evalLabels.evalBtn + '</button><button type="button" class="btn china-export-md-btn">导出逐字稿.md</button><button type="button" class="btn china-ai-rewrite-btn">模型改写</button></div><div class="china-eval-result" style="display:none; margin-top:0.75rem; padding:0.75rem; background:var(--bg); border-radius:6px; font-size:0.875rem;"></div></div>';
+                const isStarred = !!v.starred;
+                const starLabel = isStarred ? '★ 已收藏' : '☆ 收藏';
+                const engineBadge = v.source_engine && v.source_engine !== 'crawler' ? (' · ' + String(v.source_engine).replace(/</g, '&lt;')) : '';
+                const rwLabel = evalLabels.lang === 'zh' ? '✍️ 去 Article Lab 改写' : '✍️ Rewrite';
+                const pubLabel = evalLabels.lang === 'zh' ? '🚀 去发布' : '🚀 Publish';
+                html += '<div class="card china-item-card" data-title="' + dataTitle + '" data-desc="' + dataDesc + '" data-url="' + dataUrl + '" data-platform="' + dataPlatform + '" data-content-type="' + dataType + '" data-views="' + dataViews + '" data-starred="' + (isStarred ? '1' : '0') + '">'
+                    + '<div class="card-header"><h3><a href="' + url + '" target="_blank" rel="noopener">' + title + '</a></h3></div>'
+                    + '<p class="card-source">' + platform + ' · ' + typeLabel + (v.views ? ' · ' + v.views : '') + engineBadge + '</p>'
+                    + '<p class="card-snippet">' + desc + '</p>'
+                    + '<div class="tip-header" style="gap:0.4rem; flex-wrap:wrap; margin-top:0.5rem;">'
+                    + '<button type="button" class="btn china-star-btn">' + starLabel + '</button>'
+                    + '<button type="button" class="btn china-handoff-btn" data-target="rewrite">' + rwLabel + '</button>'
+                    + '<button type="button" class="btn china-handoff-btn" data-target="publish">' + pubLabel + '</button>'
+                    + '<button type="button" class="btn china-eval-btn">' + evalLabels.evalBtn + '</button>'
+                    + '<button type="button" class="btn china-export-md-btn">导出逐字稿.md</button>'
+                    + '<button type="button" class="btn china-ai-rewrite-btn">模型改写</button>'
+                    + '</div>'
+                    + '<div class="china-eval-result" style="display:none; margin-top:0.75rem; padding:0.75rem; background:var(--bg); border-radius:6px; font-size:0.875rem;"></div>'
+                    + '</div>';
             }});
             el.innerHTML = html;
+            el.querySelectorAll('.china-star-btn').forEach(function(btn) {{
+                btn.addEventListener('click', async function() {{
+                    const card = this.closest('.china-item-card');
+                    if (!card) return;
+                    const item = {{
+                        title: card.getAttribute('data-title') || '',
+                        description: card.getAttribute('data-desc') || '',
+                        url: card.getAttribute('data-url') || '',
+                        platform: card.getAttribute('data-platform') || '',
+                        content_type: card.getAttribute('data-content-type') || 'video',
+                        views: card.getAttribute('data-views') || 'N/A',
+                    }};
+                    this.disabled = true;
+                    try {{
+                        const r = await fetch('/api/crawl-history/star', {{
+                            method: 'POST',
+                            headers: {{ 'Content-Type': 'application/json' }},
+                            body: JSON.stringify({{ url: item.url, item: item }}),
+                        }});
+                        const d = await r.json().catch(function() {{ return {{ ok: false }}; }});
+                        if (d.ok) {{
+                            const st = !!d.starred;
+                            card.setAttribute('data-starred', st ? '1' : '0');
+                            this.textContent = st ? '★ 已收藏' : '☆ 收藏';
+                        }}
+                    }} finally {{
+                        this.disabled = false;
+                    }}
+                }});
+            }});
+            el.querySelectorAll('.china-handoff-btn').forEach(function(btn) {{
+                btn.addEventListener('click', function() {{
+                    const card = this.closest('.china-item-card');
+                    if (!card) return;
+                    const form = document.createElement('form');
+                    form.method = 'POST';
+                    form.action = '/api/handoff';
+                    const fields = {{
+                        title: card.getAttribute('data-title') || '',
+                        snippet: card.getAttribute('data-desc') || '',
+                        url: card.getAttribute('data-url') || '',
+                        source: platformNames[card.getAttribute('data-platform') || ''] || (card.getAttribute('data-platform') || ''),
+                        target: this.getAttribute('data-target') || 'rewrite',
+                    }};
+                    Object.keys(fields).forEach(function(k) {{
+                        const inp = document.createElement('input');
+                        inp.type = 'hidden';
+                        inp.name = k;
+                        inp.value = fields[k];
+                        form.appendChild(inp);
+                    }});
+                    document.body.appendChild(form);
+                    form.submit();
+                }});
+            }});
             el.querySelectorAll('.china-export-md-btn').forEach(function(btn) {{
                 btn.addEventListener('click', async function() {{
                     const card = this.closest('.china-item-card');
@@ -7221,10 +7637,35 @@ def _render_china_content():
             }});
         }}
         const btn = document.getElementById('chinaFetchBtn');
+        const testOpenCliBtn = document.getElementById('chinaTestOpenCliBtn');
+        const openCliEl = document.getElementById('chinaOpenCliStatusResult');
+        const engineSel = document.getElementById('chinaEngineSelect');
         const testDouyinBtn = document.getElementById('chinaTestDouyinBtn');
         const resultEl = document.getElementById('chinaResult');
         const sessionEl = document.getElementById('chinaDouyinSessionResult');
         if (!btn || !resultEl) return;
+        if (testOpenCliBtn) {{
+            testOpenCliBtn.addEventListener('click', async function() {{
+                const old = testOpenCliBtn.textContent;
+                testOpenCliBtn.disabled = true;
+                testOpenCliBtn.textContent = {json.dumps("检测中…" if lang == "zh" else "Checking…")};
+                if (openCliEl) openCliEl.textContent = '';
+                try {{
+                    const r = await fetch('/api/crawler/status?force=1');
+                    const d = await r.json().catch(function() {{ return {{ ok: false }}; }});
+                    const oc = (d && d.tier3_opencli) || {{}};
+                    if (openCliEl) {{
+                        const badge = oc.connected ? '✅ OpenCLI 已连接' : (oc.installed ? '⚠️ OpenCLI 已安装但未连接浏览器桥接' : '❌ 未安装 OpenCLI');
+                        openCliEl.textContent = badge + ' · ' + (oc.summary || '') + (oc.hint ? (' | ' + oc.hint) : '');
+                    }}
+                }} catch (e) {{
+                    if (openCliEl) openCliEl.textContent = (e && e.message) ? e.message : 'OpenCLI check failed';
+                }} finally {{
+                    testOpenCliBtn.disabled = false;
+                    testOpenCliBtn.textContent = old;
+                }}
+            }});
+        }}
         if (testDouyinBtn) {{
             testDouyinBtn.addEventListener('click', async function() {{
                 const old = testDouyinBtn.textContent;
@@ -7254,6 +7695,7 @@ def _render_china_content():
             const platforms = Array.from(document.querySelectorAll('.china-cp:checked')).map(c => c.value);
             if (!platforms.length) {{ alert('Select at least one platform'); return; }}
             const keywords = activeTags.length > 0 ? activeTags.slice(0, 10) : ['热门'];
+            const engine = engineSel ? engineSel.value : 'auto';
             btn.disabled = true;
             const oldBtnText = btn.textContent;
             btn.textContent = '拉取中…';
@@ -7261,13 +7703,13 @@ def _render_china_content():
             resultEl.innerHTML = '';
             try {{
                 resultEl.style.display = 'block';
-                resultEl.textContent = '正在拉取，请稍候… 平台: ' + platforms.join(', ') + ' · 关键词: ' + keywords.slice(0,3).join(', ');
+                resultEl.textContent = '正在拉取，请稍候… 平台: ' + platforms.join(', ') + ' · 引擎: ' + engine + ' · 关键词: ' + keywords.slice(0,3).join(', ');
                 const controller = new AbortController();
                 const timeoutId = setTimeout(function() {{ controller.abort(); }}, 65000);
                 const r = await fetch('/api/china-crawl', {{
                     method: 'POST',
                     headers: {{ 'Content-Type': 'application/json' }},
-                    body: JSON.stringify({{ platforms: platforms, keywords: keywords }}),
+                    body: JSON.stringify({{ platforms: platforms, keywords: keywords, engine: engine }}),
                     signal: controller.signal
                 }});
                 clearTimeout(timeoutId);
@@ -7276,8 +7718,8 @@ def _render_china_content():
                 if (!d.ok) {{
                     resultEl.innerHTML = '<span style="color:var(--cta);">' + (d.error || 'Crawl failed').replace(/</g, '&lt;') + '</span>';
                 }} else {{
-                    const names = {{ bilibili: 'B站', xhs: '小红书', douyin: '抖音', zhihu: '知乎', shipinhao: '视频号', tiktok: 'TikTok', x: 'X', instagram: 'Instagram' }};
-                    let msg = (d.message || '') + (d.fetched && Object.keys(d.fetched).length ? ' ' + Object.entries(d.fetched).map(([k,v]) => names[k] + ' ' + v).join(', ') : '');
+                    const names = {{ bilibili: 'B站', xhs: '小红书', douyin: '抖音', zhihu: '知乎', weibo: '微博', xiaoyuzhou: '小宇宙', shipinhao: '视频号', tiktok: 'TikTok', x: 'X', instagram: 'Instagram', reddit: 'Reddit' }};
+                    let msg = (d.message || '') + (d.fetched && Object.keys(d.fetched).length ? ' ' + Object.entries(d.fetched).map(([k,v]) => (names[k] || k) + ' ' + v).join(', ') : '');
                     if (d.duration_sec != null) msg += ' · ' + durationTpl.replace('{{sec}}', d.duration_sec);
                     if (d.errors && d.errors.length) msg += '<br><span class="china-result-box" style="display:block; margin-top:0.5rem;">' + d.errors.map(e => (e || '').replace(/</g, '&lt;').replace(/>/g, '&gt;')).join('<br>') + '</span>';
                     if (d.platform_status) {{
@@ -7286,7 +7728,8 @@ def _render_china_content():
                             const s = d.platform_status[pk] || {{}};
                             const n = names[pk] || pk;
                             const label = statusLabel[s.status] || (s.status || 'unknown');
-                            return '<span class="segment-pill" style="margin-right:0.3rem;">' + n + ': ' + label + '</span>';
+                            const srcTag = s.source && s.source !== 'crawler' ? (' [' + s.source + ']') : '';
+                            return '<span class="segment-pill" style="margin-right:0.3rem;">' + n + ': ' + label + srcTag + '</span>';
                         }});
                         if (rows.length) msg += '<br><div style="margin-top:0.45rem;">' + rows.join('') + '</div>';
                     }}
@@ -7313,7 +7756,38 @@ def _render_china_content():
                 btn.textContent = oldBtnText;
             }}
         }});
+        async function loadCrawlHistory() {{
+            const pEl = document.getElementById('chinaHistoryPlatform');
+            const qEl = document.getElementById('chinaHistorySearch');
+            const sEl = document.getElementById('chinaHistoryStarred');
+            const sumEl = document.getElementById('chinaHistorySummary');
+            const params = new URLSearchParams();
+            if (pEl && pEl.value && pEl.value !== 'all') params.set('platform', pEl.value);
+            if (qEl && qEl.value.trim()) params.set('q', qEl.value.trim());
+            if (sEl && sEl.checked) params.set('starred', '1');
+            try {{
+                const r = await fetch('/api/crawl-history?' + params.toString());
+                const d = await r.json().catch(function() {{ return {{ ok: false }}; }});
+                if (!d.ok) return;
+                if (sumEl && d.stats) {{
+                    sumEl.textContent = (evalLabels.lang === 'zh'
+                        ? ('本地 SQLite 历史库：共 ' + d.stats.total + ' 条 · ⭐ 收藏 ' + d.stats.starred + ' 条（当前显示 ' + (d.count || 0) + ' 条）')
+                        : ('SQLite crawl archive: ' + d.stats.total + ' saved · ⭐ ' + d.stats.starred + ' starred (showing ' + (d.count || 0) + ')'));
+                }}
+                if (d.items && d.items.length) renderItems(d.items);
+                else if ((pEl && pEl.value !== 'all') || (qEl && qEl.value.trim()) || (sEl && sEl.checked)) renderItems([]);
+            }} catch (e) {{}}
+        }}
+        const histBtn = document.getElementById('chinaLoadHistoryBtn');
+        if (histBtn) histBtn.addEventListener('click', loadCrawlHistory);
+        const histPlat = document.getElementById('chinaHistoryPlatform');
+        if (histPlat) histPlat.addEventListener('change', loadCrawlHistory);
+        const histStar = document.getElementById('chinaHistoryStarred');
+        if (histStar) histStar.addEventListener('change', loadCrawlHistory);
+        const histSearch = document.getElementById('chinaHistorySearch');
+        if (histSearch) histSearch.addEventListener('keydown', function(e) {{ if (e.key === 'Enter') {{ e.preventDefault(); loadCrawlHistory(); }} }});
         renderActiveTags();
+        loadCrawlHistory();
     }})();
     </script>
     """

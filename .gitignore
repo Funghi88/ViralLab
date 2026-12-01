@@ -6,8 +6,12 @@ venv/
 docs/
 .local/
 config/ytdlp_cookies.txt
+config/china_crawler_*_state.json
 
-# yt-dlp artifacts and transient caches under output/
+# yt-dlp artifacts, local DB, and transient caches under output/
 output/youtube_*
 output/viral_cache_*
 output/handoff_*
+output/web_read_*
+output/china_crawler_*.json
+output/virallab.db*

@@ -17,7 +17,7 @@ ViralLab is an end-to-end bilingual (EN / ZH) intelligence, rewriting, and publi
 3. **Long-form & Podcasts (`/longform`)** — Curated essays and top podcasts (The Atlantic, The New Yorker, The Economist, Stratechery, Pragmatic Engineer, Hard Fork, Acquired, Lenny's Podcast, FT中文网, 纽约时报中文网, 報導者, 端傳媒, 阮一峰的网络日志, UX Coffee, etc.).
 4. **Viral Videos & Social Discovery (`/viral`, `/china-content`)** — Instant cached trending videos for **Global (YouTube)** and **China (Bilibili + optional Playwright crawlers for Xiaohongshu, Douyin, Zhihu, Shipinhao, TikTok, X, Instagram)** with Berger STEPPS scores and 3 content angles per item.
 5. **Video / Audio to Text + Image OCR (`/video-to-text`)** — Paste a YouTube/Bilibili/Douyin/XHS/podcast URL or local media path to extract transcripts (YouTube captions → `yt-dlp` → VideoCaptioner / optional WhisperX) with STEPPS + Minto analysis. Also supports YouTube video/audio downloads and offline Chinese/Latin **Image OCR** via RapidOCR + ONNX.
-6. **1-Click Rewrite (`/article-lab`)** — Every card on `/daily`, `/news`, and `/longform` has **✍️ Rewrite** and **🚀 Publish** buttons. Rewrite transcripts or articles into conclusion-first **Minto Pyramid** drafts with full **STEPPS** diagnosis (works rule-based with no API keys, or enhanced via OpenAI / Anthropic / Gemini).
+6. **1-Click Rewrite (`/article-lab`)** — Every card on `/daily`, `/news`, `/longform`, and `/china-content` has **✍️ Rewrite** and **🚀 Publish** buttons. Paste **any open-web URL** (Tier 2 Web Reader), upload `.md` files, or edit transcripts into conclusion-first **Minto Pyramid** drafts with full **STEPPS** diagnosis — works rule-based with no keys, or enable **✨ AI Polish (LLM)** using your configured OpenAI / Anthropic / Gemini key.
 7. **5-Channel Publish Hub & Scheduler (`/publish`)** — Queue, schedule (auto-dispatched every minute by APScheduler), format, and publish directly to:
    * **Personal Blog (GitHub Pages / Jekyll)** — Native Jekyll frontmatter (`layout: post`, `title`, `date`, `category`, `excerpt`) committed directly to `_posts/` or `_drafts/` via GitHub API (preconfigured for `Funghi88/funghi88.github.io`), or 1-click Copy Jekyll `.md`.
    * **Telegram** — Direct Bot API HTML publishing with automatic chunking for long posts.
@@ -50,6 +50,7 @@ Open **[http://127.0.0.1:5001](http://127.0.0.1:5001)** in your browser.
 | Search news on a topic | `.venv/bin/python main.py --search-only "AI agents"` |
 | Viral videos (+ optional `--transcript`) | `.venv/bin/python main.py --videos "AI explainer" --transcript` |
 | Single media URL or local file → transcript | `.venv/bin/python main.py --video-to-text <url_or_path>` |
+| Fetch any open-web URL → clean Markdown | `.venv/bin/python main.py --read-url <https://...>` |
 | Upgrade `yt-dlp` in `.venv` | `./scripts/upgrade-ytdlp.sh` |
 | Run full test suite | `.venv/bin/python -m unittest discover -s tests` |
 
@@ -109,19 +110,31 @@ X_ACCESS_TOKEN_SECRET=...
 ### Optional Media & Crawlers
 * **Douyin → Transcript:** Pasting a local downloaded video/audio path is most reliable. For URLs, see `config/README-ytdlp-cookies.md`.
 * **Higher-Quality Local ASR (WhisperX):** `pip install -r requirements-asr.txt` (automatically uses CPU `int8` on Apple Silicon to avoid `ctranslate2` MPS issues).
-* **Playwright Crawlers (XHS / Douyin / Zhihu / Shipinhao / X / Instagram):**
-  ```bash
-  .venv/bin/python -m playwright install chromium
-  .venv/bin/python -m tools.china_crawler login --platform xhs
-  .venv/bin/python -m tools.china_crawler run --platform xhs --keywords "AI"
-  ```
+* **3-Layer Crawler (APIs + Open-Web Reader + Optional OpenCLI on `ego lite` / Playwright):**
+  * **Tier 1 (Public APIs / RSS / Hot Lists):** Works out of the box with zero login.
+  * **Tier 2 (Universal Open-Web URL Reader):** Paste any web URL into `/article-lab` or `POST /api/web-read` (direct HTML→Markdown + automatic Jina Reader fallback + optional OpenCLI fallback).
+  * **Tier 3 (Optional OpenCLI on `ego lite`):**
+    1. Install OpenCLI globally: `npm install -g @jackwener/opencli` (requires Node.js `>= 20`).
+    2. Open **`ego lite`** → go to `chrome://extensions/` → turn on **Developer mode** → click **Load unpacked** → select `~/.opencli/extension`.
+    3. Sign into **dedicated secondary accounts (小号)** inside `ego lite` for Xiaohongshu / Douyin / Weibo / X.
+    4. Verify with `opencli doctor` (or click **"检测 OpenCLI / ego-lite"** on `/china-content`). ViralLab enforces safe defaults: on-demand only (never cron), `≤12` items/query, and `2–4.5s` randomized delays.
+  * **Persistent Crawl History & Bookmarks (`output/virallab.db`):** Every crawled item is saved & deduplicated in SQLite so you can search, filter, ⭐ Star, and 1-click **✍️ Rewrite** / **🚀 Publish** without re-crawling platforms.
+  * **Playwright Fallback (XHS / Douyin / Zhihu / Shipinhao / X / Instagram):**
+    ```bash
+    .venv/bin/python -m playwright install chromium
+    .venv/bin/python -m tools.china_crawler login --platform xhs
+    .venv/bin/python -m tools.china_crawler run --platform xhs --keywords "AI" --engine playwright
+    ```
 * **Automatic Storage Cleanup:** `src/output_cleanup.py` automatically prunes stale `raw_*`, `videos_*`, `transcript_*`, `article_rewrite_*`, `youtube_*`, `viral_cache_*`, and `handoff_*` artifacts older than `OUTPUT_RETENTION_DAYS` (default: 3 days) and deletes intermediate `yt-dlp` fragments after merging.
 
 ---
 
 ## API Endpoints
 
-* `GET /api/health` — Server health & active proxy mode (`direct`, `scutil_socks`, `scutil_http`, `env`)
+* `GET /api/health` — Server health, active proxy mode, web reader & OpenCLI install state
+* `GET /api/crawler/status` — 3-layer crawler diagnostics (Tier 1 APIs, Tier 2 Web Reader, Tier 3 OpenCLI + `ego lite` bridge)
+* `POST /api/web-read` — Tier 2 Universal Open-Web URL Reader (`{url}` → clean Markdown + metadata)
+* `GET /api/crawl-history` · `POST /api/crawl-history/star` — Persistent SQLite crawl history, search, and ⭐ bookmarks
 * `GET /api/digests` · `GET /api/digests/<filename>` · `GET /api/export/<filename>?format=markdown|notion|obsidian`
 * `GET /api/refresh-daily` · `GET /api/refresh-ai-authority` · `GET /api/refresh-videos` *(supports `?key=CRON_SECRET`)*
 * `POST /api/search-news` · `GET /api/search-news-status?stem=<stem>`

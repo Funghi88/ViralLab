@@ -44,8 +44,8 @@ class MediaTranscribeTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "HTTP_PROXY": "http://127.0.0.1:18080",
-                "HTTPS_PROXY": "http://127.0.0.1:18080",
+                "HTTP_PROXY": "http://127.0.0.1:19999",
+                "HTTPS_PROXY": "http://127.0.0.1:19999",
                 "VIRALLAB_MEDIA_DOWNLOAD_USE_ENV_PROXY": "1",
             },
             clear=False,

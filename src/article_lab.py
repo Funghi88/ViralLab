@@ -95,7 +95,68 @@ def _stepps_diagnosis(breakdown: dict, lang: str) -> str:
         )
 
 
-def build_viral_article_markdown(md_input: str, lang: str = "en") -> tuple[str, dict[str, Any]]:
+def _polish_with_llm(title: str, source_text: str, minto: dict[str, Any], breakdown: dict[str, Any], lang: str) -> tuple[str, str]:
+    """Use ViralLab's configured LLM provider (OpenAI/Anthropic/Gemini) to craft a polished rewrite.
+
+    Returns `(polished_markdown, error_note)`. Falls back cleanly if no key or provider fails.
+    """
+    from src.llm_client import call_llm
+
+    excerpt = (source_text or "").strip()[:6000]
+    conclusion = (minto.get("conclusion") or "").strip()
+    key_points = [str(k).strip() for k in (minto.get("key_points") or [])[:5] if str(k).strip()]
+    kp_block = "\n".join(f"- {k}" for k in key_points) or "- (derive 3-4 sharp points from source)"
+
+    if lang == "zh":
+        system = (
+            "你是一位资深内容主编，擅长用金字塔原理（结论先行、分组论证、事实支撑）"
+            "和 Jonah Berger STEPPS 传播法则改写素材。输出干净的中文 Markdown，不要编造原文没有的事实或数据。"
+        )
+        prompt = (
+            f"请基于以下素材，产出一篇结构清晰、可直接二次编辑发布的中文深度文章（Markdown）：\n\n"
+            f"原标题：{title}\n"
+            f"初步核心结论：{conclusion}\n"
+            f"初步要点：\n{kp_block}\n\n"
+            f"请按以下结构输出：\n"
+            f"## 开头钩子（Hook）\n"
+            f"用2-3句强反差或高共鸣句式开场，直接抛核心结论。\n\n"
+            f"## 核心正文（金字塔结构）\n"
+            f"分 3-4 个带小标题（###）的论点段落，每段有具体证据/案例支撑，语言利落无AI套话。\n\n"
+            f"## 互动收尾（CTA）\n"
+            f"给出一句能激发评论或转发的自然收尾。\n\n"
+            f"原始素材：\n{excerpt}"
+        )
+    else:
+        system = (
+            "You are a senior editorial strategist who rewrites source material using the "
+            "Minto Pyramid Principle (conclusion first, grouped supporting points, concrete evidence) "
+            "and Jonah Berger's STEPPS framework. Output crisp Markdown without inventing facts."
+        )
+        prompt = (
+            f"Rewrite the following source material into a sharp, publish-ready Markdown draft:\n\n"
+            f"Original title: {title}\n"
+            f"Draft conclusion: {conclusion}\n"
+            f"Draft points:\n{kp_block}\n\n"
+            f"Structure your output exactly with these sections:\n"
+            f"## Hook\n2-3 punchy opening sentences leading with the core conclusion.\n\n"
+            f"## Article (Minto-first)\n3-4 clearly titled (###) supporting sections backed by concrete details from the source.\n\n"
+            f"## CTA\nOne crisp closing question or takeaway worth sharing.\n\n"
+            f"Source material:\n{excerpt}"
+        )
+
+    try:
+        polished = call_llm(prompt, system=system, json_mode=False, max_tokens=2200)
+        return (polished or "").strip(), ""
+    except Exception as e:
+        return "", str(e)[:180]
+
+
+def build_viral_article_markdown(
+    md_input: str,
+    lang: str = "en",
+    *,
+    use_llm: bool = False,
+) -> tuple[str, dict[str, Any]]:
     text = markdown_to_text(md_input)
     title = infer_title(md_input, text)
 
@@ -110,6 +171,13 @@ def build_viral_article_markdown(md_input: str, lang: str = "en") -> tuple[str, 
     breakdown = contagious.get("breakdown") or {}
     top_signals = contagious.get("top_signals") or []
     top_sig_line = " + ".join(top_signals) if top_signals else ("None" if lang == "en" else "暂无")
+
+    llm_used = False
+    llm_error = ""
+    polished_body = ""
+    if use_llm:
+        polished_body, llm_error = _polish_with_llm(title, text, minto, breakdown, lang)
+        llm_used = bool(polished_body)
 
     hook = (
         f"{minto.get('conclusion','').strip()} — This is the key shift worth sharing now."
@@ -141,24 +209,30 @@ def build_viral_article_markdown(md_input: str, lang: str = "en") -> tuple[str, 
 
     stepps_diag = _stepps_diagnosis(breakdown, lang)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    mode_label = "AI Polish (LLM)" if llm_used else "Rule-based"
+    fallback_note = f"\n**Note:** AI Polish fallback ({llm_error})" if (use_llm and not llm_used and llm_error) else ""
+
+    if llm_used:
+        main_section = polished_body
+    else:
+        main_section = (
+            f"## Hook\n{hook}\n\n"
+            f"## Article (Minto-first)\n\n"
+            f"{chr(10).join(body_lines)}\n"
+            f"## CTA\n{cta}"
+        )
 
     out = f"""# {title} · Viral Rewrite
 
 **Generated:** {now}
+**Mode:** {mode_label}{fallback_note}
 **Berger STEPPS:** {berger.get('total', 0)}/100
 **Contagious (article):** {contagious.get('total', 0)}/100
 **Top signals:** {top_sig_line}
 
 ---
 
-## Hook
-{hook}
-
-## Article (Minto-first)
-
-{chr(10).join(body_lines)}
-## CTA
-{cta}
+{main_section}
 
 ---
 
@@ -176,5 +250,7 @@ def build_viral_article_markdown(md_input: str, lang: str = "en") -> tuple[str, 
         "contagious_total": contagious.get("total", 0),
         "top_signals": top_signals,
         "minto": minto,
+        "llm_used": llm_used,
+        "llm_error": llm_error,
     }
     return out, meta

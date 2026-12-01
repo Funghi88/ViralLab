@@ -1,7 +1,7 @@
 """Dynamic proxy resolution for ViralLab on macOS (QuickQ floating SOCKS/HTTP + TUN) & servers.
 
 Key behaviors:
-- Never blindly trust a dead proxy (e.g. stale `127.0.0.1:18080` or a rotated QuickQ port):
+- Never blindly trust a dead proxy (e.g. a stale local proxy or a rotated VPN port):
   every candidate proxy URL is fast-probed with a short TCP connect before use.
 - On macOS, dynamically inspects `scutil --proxy` (cached briefly) for both HTTP(S) and
   SOCKS5 proxies (QuickQ floating SOCKS ports use `SOCKSEnable` / `SOCKSProxy` / `SOCKSPort`),
@@ -229,7 +229,7 @@ def apply_runtime_proxy_hygiene() -> dict[str, str]:
     """Sanitize `os.environ` in-place after `load_dotenv()`.
 
     - If `VIRALLAB_NO_DOTENV_PROXY=1` was set by parent process, ensures proxy vars stay stripped.
-    - Otherwise removes any dead/unreachable proxy vars (like stale `127.0.0.1:18080`) and
+    - Otherwise removes any dead/unreachable proxy vars and
       populates live macOS `scutil --proxy` HTTP/SOCKS5 settings if active.
     """
     if (os.environ.get("VIRALLAB_NO_DOTENV_PROXY") or "").strip().lower() in ("1", "true", "yes"):

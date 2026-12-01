@@ -61,6 +61,26 @@ def run_video_to_text(url: str):
     subprocess.run([sys.executable, str(script), url], check=True, env=_env_for_subproc(), cwd=ROOT)
 
 
+def run_read_url(url: str):
+    """Fetch any open-web URL into clean Markdown under output/ for Article Lab."""
+    import hashlib
+    load_dotenv_safe(ROOT / ".env")
+    from src.web_reader import read_web_url, to_article_markdown
+
+    res = read_web_url(url, allow_jina_fallback=True, allow_opencli_fallback=True)
+    if not res.get("ok"):
+        print(f"Failed to read URL: {res.get('error', 'unknown error')}", file=sys.stderr)
+        sys.exit(1)
+    md_text = to_article_markdown(res)
+    output_dir = ROOT / "output"
+    output_dir.mkdir(exist_ok=True)
+    hid = hashlib.sha256(url.encode("utf-8", errors="replace")).hexdigest()[:12]
+    out_file = output_dir / f"web_read_{hid}.md"
+    out_file.write_text(md_text, encoding="utf-8")
+    print(f"[{res.get('extractor')}] {res.get('title')} ({res.get('char_count', 0)} chars)")
+    print(f"Saved to {out_file}")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] == "--search-only":
@@ -77,6 +97,12 @@ if __name__ == "__main__":
             print("Usage: python main.py --video-to-text <youtube_url>")
             sys.exit(1)
         run_video_to_text(url)
+    elif args and args[0] in ("--read-url", "--web-read"):
+        url = args[1] if len(args) > 1 else ""
+        if not url:
+            print("Usage: python main.py --read-url <https://...>")
+            sys.exit(1)
+        run_read_url(url)
     else:
         topic = args[0] if args else "AI agents and LLMs"
         run(topic)

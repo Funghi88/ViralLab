@@ -13,7 +13,19 @@ from typing import Optional
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _CRAWLER_RESULTS_FILE = _PROJECT_ROOT / "output" / "china_crawler_results.json"
 _CRAWLER_OUTPUT_DIR = _PROJECT_ROOT / "output"
-_CRAWLER_PLATFORMS = ("xhs", "douyin", "shipinhao", "zhihu", "bilibili", "tiktok", "x", "instagram")
+_CRAWLER_PLATFORMS = (
+    "xhs",
+    "douyin",
+    "shipinhao",
+    "zhihu",
+    "bilibili",
+    "weibo",
+    "xiaoyuzhou",
+    "tiktok",
+    "x",
+    "instagram",
+    "reddit",
+)
 # Platform search URL templates (user searches directly on platform)
 CHINA_PLATFORM_LINKS = {
     "douyin": {
@@ -36,10 +48,30 @@ CHINA_PLATFORM_LINKS = {
         "search_url": "https://search.bilibili.com/all?keyword={query}",
         "desc": "Long-form video, anime, tutorials",
     },
+    "weibo": {
+        "name": "微博 Weibo",
+        "search_url": "https://s.weibo.com/weibo?q={query}",
+        "desc": "Real-time China social trends and commentary",
+    },
+    "zhihu": {
+        "name": "知乎 Zhihu",
+        "search_url": "https://www.zhihu.com/search?type=content&q={query}",
+        "desc": "In-depth Q&A and essays",
+    },
     "tiktok": {
         "name": "TikTok (Global)",
         "search_url": "https://www.tiktok.com/search?q={query}",
         "desc": "Global short-form video trends",
+    },
+    "x": {
+        "name": "X (Twitter)",
+        "search_url": "https://x.com/search?q={query}",
+        "desc": "Global real-time tech & creator threads",
+    },
+    "reddit": {
+        "name": "Reddit",
+        "search_url": "https://www.reddit.com/search/?q={query}",
+        "desc": "Community discussions and niche trends",
     },
     "xiaoyuzhou": {
         "name": "小宇宙 Xiaoyuzhou",

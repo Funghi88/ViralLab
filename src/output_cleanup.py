@@ -31,6 +31,7 @@ _EPHEMERAL_PREFIXES = (
     "youtube_",
     "viral_cache_",
     "handoff_",
+    "web_read_",
 )
 
 

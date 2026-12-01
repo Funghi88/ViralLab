@@ -48,7 +48,7 @@ class ProxyEnvTests(unittest.TestCase):
         self.assertEqual(parsed["socks"], "socks5h://127.0.0.1:61422")
 
     def test_dead_env_proxy_falls_back_to_live_scutil_socks(self) -> None:
-        env = {"HTTP_PROXY": "http://127.0.0.1:18080", "HTTPS_PROXY": "http://127.0.0.1:18080"}
+        env = {"HTTP_PROXY": "http://127.0.0.1:19999", "HTTPS_PROXY": "http://127.0.0.1:19999"}
         with patch.object(
             proxy_env,
             "is_proxy_url_reachable",
@@ -63,7 +63,7 @@ class ProxyEnvTests(unittest.TestCase):
         self.assertEqual(active["https"], "socks5h://127.0.0.1:61422")
 
     def test_dead_env_proxy_and_tun_mode_returns_direct(self) -> None:
-        env = {"HTTP_PROXY": "http://127.0.0.1:18080"}
+        env = {"HTTP_PROXY": "http://127.0.0.1:19999"}
         with patch.object(proxy_env, "is_proxy_url_reachable", return_value=False), patch.object(
             proxy_env,
             "read_macos_system_proxy",

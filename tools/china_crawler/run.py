@@ -14,9 +14,12 @@ _PLATFORM_IDS = {
     "shipinhao": "shipinhao",
     "zhihu": "zhihu",
     "bilibili": "bilibili",
+    "weibo": "weibo",
+    "xiaoyuzhou": "xiaoyuzhou",
     "tiktok": "tiktok",
     "x": "x",
     "instagram": "instagram",
+    "reddit": "reddit",
 }
 _FETCH_FUNCS = {
     "xhs": "fetch_xhs_search",
@@ -90,50 +93,96 @@ def run(args: argparse.Namespace) -> int:
     platform = (args.platform or "xhs").lower()
     crawl_type = (args.type or "search").lower()
     keywords = (args.keywords or "").strip()
+    engine = (getattr(args, "engine", "auto") or "auto").lower()
     if not keywords:
         print("Error: --keywords is required.", file=sys.stderr)
         return 1
 
     if platform not in _PLATFORM_IDS:
-        print(f"Error: unsupported platform {platform}. Use: xhs, douyin, shipinhao, zhihu, bilibili, tiktok, x, instagram", file=sys.stderr)
+        supported = ", ".join(sorted(_PLATFORM_IDS.keys()))
+        print(f"Error: unsupported platform {platform}. Use: {supported}", file=sys.stderr)
         return 1
     if crawl_type != "search":
         print(f"Error: unsupported type {crawl_type}. Use: search", file=sys.stderr)
         return 1
-
-    from . import platforms
-    from .normalize import normalize_item
-
-    mod = platforms.PLATFORMS.get(platform)
-    fetch_fn = getattr(mod, _FETCH_FUNCS.get(platform, "fetch_xhs_search"), None) if mod else None
-    if not fetch_fn:
+    if engine not in ("auto", "opencli", "playwright"):
+        print(f"Error: unsupported engine {engine}. Use: auto, opencli, playwright", file=sys.stderr)
         return 1
 
     max_results = min(int(args.max or 20), 50)
     headless = not getattr(args, "no_headless", False)
-
-    print(f"Running: platform={platform}, type={crawl_type}, keywords={keywords!r}, max={max_results}", file=sys.stderr)
-    raw = fetch_fn(keywords, max_results=max_results, headless=headless)
-    print(f"Fetched {len(raw)} raw items.", file=sys.stderr)
-
     platform_id = _PLATFORM_IDS[platform]
-    normalized = [
-        normalize_item(
-            title=item.get("title", ""),
-            url=item.get("url", ""),
-            description=item.get("description", ""),
-            views=item.get("views", "N/A"),
-            platform=platform_id,
-            content_type=item.get("content_type", "video"),
-        )
-        for item in raw
-    ]
+    normalized: list[dict] = []
+    used_engine = "playwright"
+
+    # Tier 3: Optional OpenCLI backend (ego-lite / Chrome browser bridge)
+    if engine in ("auto", "opencli"):
+        try:
+            from src.opencli_provider import (
+                OPENCLI_PLATFORMS,
+                fetch_platform_via_opencli,
+                get_opencli_status,
+            )
+
+            if platform in OPENCLI_PLATFORMS:
+                should_try = engine == "opencli" or get_opencli_status().get("connected", False)
+                if should_try:
+                    oc_items, oc_err = fetch_platform_via_opencli(
+                        platform, keywords, max_results=max_results
+                    )
+                    if oc_items:
+                        normalized = oc_items
+                        used_engine = "opencli"
+                        print(f"Fetched {len(normalized)} items via opencli.", file=sys.stderr)
+                    elif engine == "opencli":
+                        print(oc_err or f"OpenCLI returned 0 items for {platform}.", file=sys.stderr)
+                        return 1
+        except Exception as e:
+            if engine == "opencli":
+                print(f"OpenCLI error: {e}", file=sys.stderr)
+                return 1
+
+    if not normalized:
+        if engine == "opencli":
+            print(f"OpenCLI has no adapter for platform '{platform}'.", file=sys.stderr)
+            return 1
+
+        from . import platforms
+        from .normalize import normalize_item
+
+        mod = platforms.PLATFORMS.get(platform)
+        fetch_fn = getattr(mod, _FETCH_FUNCS.get(platform, "fetch_xhs_search"), None) if mod else None
+        if not fetch_fn:
+            print(
+                f"Platform '{platform}' requires OpenCLI (no Playwright scraper available). "
+                "Install OpenCLI + ego-lite Browser Bridge extension or use --engine opencli.",
+                file=sys.stderr,
+            )
+            return 1
+
+        print(f"Running: platform={platform}, type={crawl_type}, keywords={keywords!r}, max={max_results}", file=sys.stderr)
+        raw = fetch_fn(keywords, max_results=max_results, headless=headless)
+        print(f"Fetched {len(raw)} raw items.", file=sys.stderr)
+
+        normalized = [
+            normalize_item(
+                title=item.get("title", ""),
+                url=item.get("url", ""),
+                description=item.get("description", ""),
+                views=item.get("views", "N/A"),
+                platform=platform_id,
+                content_type=item.get("content_type", "video"),
+            )
+            for item in raw
+        ]
+        used_engine = "playwright"
 
     out_path = _output_path(platform)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "platform": platform,
         "type": crawl_type,
+        "engine": used_engine,
         "keywords": keywords,
         "count": len(normalized),
         "items": normalized,
@@ -147,10 +196,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="China crawler (multi-platform search).")
     sub = parser.add_subparsers(dest="command", required=True)
     run_parser = sub.add_parser("run", help="Run a crawl job")
-    run_parser.add_argument("--platform", "-p", default="xhs", help="Platform: xhs, douyin, shipinhao, zhihu, bilibili, tiktok, x, instagram")
+    run_parser.add_argument(
+        "--platform",
+        "-p",
+        default="xhs",
+        help="Platform: xhs, douyin, shipinhao, zhihu, bilibili, weibo, xiaoyuzhou, tiktok, x, instagram, reddit",
+    )
     run_parser.add_argument("--type", "-t", default="search", help="Crawl type: search")
     run_parser.add_argument("--keywords", "-k", required=True, help="Search keywords")
     run_parser.add_argument("--max", "-n", default="20", help="Max results (default 20, max 50)")
+    run_parser.add_argument("--engine", "-e", default="auto", choices=["auto", "opencli", "playwright"], help="Crawler engine")
     run_parser.add_argument("--no-headless", action="store_true", help="Show browser window")
     run_parser.set_defaults(func=run)
 
