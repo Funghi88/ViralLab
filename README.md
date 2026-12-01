@@ -155,3 +155,10 @@ X_ACCESS_TOKEN_SECRET=...
 3. Optional cron keep-fresh: schedule `GET https://<your-app>/api/refresh-daily?key=YOUR_CRON_SECRET`.
 
 See [DEPLOY.md](DEPLOY.md) and [CHINA_ACCESS.md](CHINA_ACCESS.md) for details. *(Note: Tier 1 APIs/RSS and Tier 2 Open-Web URL Reader run on both local Mac and Render; Tier 3 OpenCLI + `ego lite` is local-only.)*
+
+---
+
+## Contributors
+
+* **[@Funghi88](https://github.com/Funghi88) (Annabelle)** — Creator & Maintainer
+* **Antigravity (Google DeepMind)** — AI Engineering Contributor
