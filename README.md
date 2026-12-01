@@ -4,7 +4,7 @@
 
 **[Try it live →](https://virallab.onrender.com)**
 
-ViralLab is an end-to-end bilingual (EN / ZH) intelligence, rewriting, and publishing workbench for content creators. It gathers global news, deep long-form essays, podcasts, and viral videos, scores them with **Jonah Berger's STEPPS** behavioral science framework, structures arguments using the **Minto Pyramid Principle**, and publishes directly to your blog and social channels.
+ViralLab is an end-to-end bilingual (EN / ZH) intelligence, crawling, rewriting, and publishing workbench for content creators. It combines a **3-layer crawler** (public APIs/RSS + any-URL open-web reader + optional local **OpenCLI on `ego lite`** for login-walled social platforms) with **Jonah Berger's STEPPS** scoring, **Minto Pyramid** rewriting (+ optional LLM AI Polish), persistent SQLite crawl history, and 5-channel publishing.
 
 ---
 
@@ -15,7 +15,7 @@ ViralLab is an end-to-end bilingual (EN / ZH) intelligence, rewriting, and publi
    * **Chinese ZH sources (17+ verified feeds):** 量子位, IT之家, 爱范儿, 少数派, Solidot, 开源中国, 人人都是产品经理, 创业邦, 德国之声中文, 法广中文 RFI, plus targeted signals from 机器之心, DeepTech, 甲子光年, 阿里研究院, and 新智元.
 2. **News by Topic (`/news`)** — Search any topic in English or Chinese with live auto-refreshing background search, platform hot-topic discovery (HN, Lobste.rs, Dev.to, GitHub, Bilibili, Weibo/Zhihu/Douyin/Baidu/PTT), and field-heat breakdowns.
 3. **Long-form & Podcasts (`/longform`)** — Curated essays and top podcasts (The Atlantic, The New Yorker, The Economist, Stratechery, Pragmatic Engineer, Hard Fork, Acquired, Lenny's Podcast, FT中文网, 纽约时报中文网, 報導者, 端傳媒, 阮一峰的网络日志, UX Coffee, etc.).
-4. **Viral Videos & Social Discovery (`/viral`, `/china-content`)** — Instant cached trending videos for **Global (YouTube)** and **China (Bilibili + optional Playwright crawlers for Xiaohongshu, Douyin, Zhihu, Shipinhao, TikTok, X, Instagram)** with Berger STEPPS scores and 3 content angles per item.
+4. **Viral Videos & Social Discovery (`/viral`, `/china-content`)** — Instant cached trending videos for **Global (YouTube)** and **China (Bilibili)** plus on-demand multi-platform search for **Xiaohongshu, Douyin, Zhihu, Weibo, Xiaoyuzhou, Shipinhao, X, Reddit, TikTok, and Instagram** via **OpenCLI on `ego lite`** (with automatic Playwright fallback). Every crawled item is saved & deduplicated in SQLite (`output/virallab.db`) with ⭐ bookmarks, Berger STEPPS scores, and 1-click **✍️ Rewrite** / **🚀 Publish** handoff.
 5. **Video / Audio to Text + Image OCR (`/video-to-text`)** — Paste a YouTube/Bilibili/Douyin/XHS/podcast URL or local media path to extract transcripts (YouTube captions → `yt-dlp` → VideoCaptioner / optional WhisperX) with STEPPS + Minto analysis. Also supports YouTube video/audio downloads and offline Chinese/Latin **Image OCR** via RapidOCR + ONNX.
 6. **1-Click Rewrite (`/article-lab`)** — Every card on `/daily`, `/news`, `/longform`, and `/china-content` has **✍️ Rewrite** and **🚀 Publish** buttons. Paste **any open-web URL** (Tier 2 Web Reader), upload `.md` files, or edit transcripts into conclusion-first **Minto Pyramid** drafts with full **STEPPS** diagnosis — works rule-based with no keys, or enable **✨ AI Polish (LLM)** using your configured OpenAI / Anthropic / Gemini key.
 7. **5-Channel Publish Hub & Scheduler (`/publish`)** — Queue, schedule (auto-dispatched every minute by APScheduler), format, and publish directly to:
@@ -29,7 +29,7 @@ ViralLab is an end-to-end bilingual (EN / ZH) intelligence, rewriting, and publi
 
 ## Quick Start (macOS / Linux)
 
-Requires **Python 3.12** (recommended) and `ffmpeg` (for audio/video processing).
+Requires **Python 3.12** (recommended) and `ffmpeg` (for audio/video processing). For optional Tier 3 social crawling, also install **Node.js `>= 20`** and **`ego lite`**.
 
 ```bash
 git clone https://github.com/Funghi88/ViralLab.git
@@ -38,7 +38,7 @@ cd ViralLab
 ./scripts/dev-server.sh
 ```
 
-Open **[http://127.0.0.1:5001](http://127.0.0.1:5001)** in your browser.
+Open **[http://127.0.0.1:5001](http://127.0.0.1:5001)** in your browser (recommended: pin it as a tab inside **`ego lite`**).
 
 ### Useful Commands
 
@@ -113,11 +113,12 @@ X_ACCESS_TOKEN_SECRET=...
 * **3-Layer Crawler (APIs + Open-Web Reader + Optional OpenCLI on `ego lite` / Playwright):**
   * **Tier 1 (Public APIs / RSS / Hot Lists):** Works out of the box with zero login.
   * **Tier 2 (Universal Open-Web URL Reader):** Paste any web URL into `/article-lab` or `POST /api/web-read` (direct HTML→Markdown + automatic Jina Reader fallback + optional OpenCLI fallback).
-  * **Tier 3 (Optional OpenCLI on `ego lite`):**
+  * **Tier 3 (Optional OpenCLI on `ego lite`, local only):**
     1. Install OpenCLI globally: `npm install -g @jackwener/opencli` (requires Node.js `>= 20`).
-    2. Open **`ego lite`** → go to `chrome://extensions/` → turn on **Developer mode** → click **Load unpacked** → select `~/.opencli/extension`.
-    3. Sign into **dedicated secondary accounts (小号)** inside `ego lite` for Xiaohongshu / Douyin / Weibo / X.
-    4. Verify with `opencli doctor` (or click **"检测 OpenCLI / ego-lite"** on `/china-content`). ViralLab enforces safe defaults: on-demand only (never cron), `≤12` items/query, and `2–4.5s` randomized delays.
+    2. Download & unzip `opencli-extension-*.zip` from [`jackwener/opencli` Releases](https://github.com/jackwener/opencli/releases) into `~/.opencli/extension`.
+    3. Open **`ego lite`** → go to `chrome://extensions/` → enable **Developer mode** → click **Load unpacked** → select `~/.opencli/extension`.
+    4. Sign into **dedicated secondary accounts (小号)** inside `ego lite` for Xiaohongshu / Douyin / Weibo / X.
+    5. Verify with `opencli doctor` (or click **"检测 OpenCLI / ego-lite"** on `/china-content`). ViralLab enforces safe defaults: on-demand only (never cron), `≤12` items/query, and `2–4.5s` randomized delays.
   * **Persistent Crawl History & Bookmarks (`output/virallab.db`):** Every crawled item is saved & deduplicated in SQLite so you can search, filter, ⭐ Star, and 1-click **✍️ Rewrite** / **🚀 Publish** without re-crawling platforms.
   * **Playwright Fallback (XHS / Douyin / Zhihu / Shipinhao / X / Instagram):**
     ```bash
@@ -125,7 +126,7 @@ X_ACCESS_TOKEN_SECRET=...
     .venv/bin/python -m tools.china_crawler login --platform xhs
     .venv/bin/python -m tools.china_crawler run --platform xhs --keywords "AI" --engine playwright
     ```
-* **Automatic Storage Cleanup:** `src/output_cleanup.py` automatically prunes stale `raw_*`, `videos_*`, `transcript_*`, `article_rewrite_*`, `youtube_*`, `viral_cache_*`, and `handoff_*` artifacts older than `OUTPUT_RETENTION_DAYS` (default: 3 days) and deletes intermediate `yt-dlp` fragments after merging.
+* **Automatic Storage Cleanup:** `src/output_cleanup.py` automatically prunes stale `raw_*`, `videos_*`, `transcript_*`, `article_rewrite_*`, `youtube_*`, `viral_cache_*`, `handoff_*`, and `web_read_*` artifacts older than `OUTPUT_RETENTION_DAYS` (default: 3 days) and deletes intermediate `yt-dlp` fragments after merging.
 
 ---
 
@@ -153,4 +154,4 @@ X_ACCESS_TOKEN_SECRET=...
 2. Add any optional API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `TELEGRAM_BOT_TOKEN`, `CRON_SECRET`).
 3. Optional cron keep-fresh: schedule `GET https://<your-app>/api/refresh-daily?key=YOUR_CRON_SECRET`.
 
-See [DEPLOY.md](DEPLOY.md) and [CHINA_ACCESS.md](CHINA_ACCESS.md) for details.
+See [DEPLOY.md](DEPLOY.md) and [CHINA_ACCESS.md](CHINA_ACCESS.md) for details. *(Note: Tier 1 APIs/RSS and Tier 2 Open-Web URL Reader run on both local Mac and Render; Tier 3 OpenCLI + `ego lite` is local-only.)*
