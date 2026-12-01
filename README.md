@@ -160,5 +160,9 @@ See [DEPLOY.md](DEPLOY.md) and [CHINA_ACCESS.md](CHINA_ACCESS.md) for details. *
 
 ## Contributors
 
-* **[@Funghi88](https://github.com/Funghi88) (Annabelle)** — Creator & Maintainer
+* **[@Funghi88](https://github.com/Funghi88) (Annabelle Lee)** — Creator & Maintainer
+* **[@cursoragent](https://github.com/cursoragent) (Cursor Agent)** — AI Engineering Contributor
 * **Antigravity (Google DeepMind)** — AI Engineering Contributor
+
+### Tech Stack
+Python (Flask, SQLite, Playwright, RapidOCR, WhisperX) · Inline HTML / CSS / JavaScript · Shell scripts (`scripts/*.sh`) · External optional Node.js CLI (`@jackwener/opencli` on `ego lite`)
